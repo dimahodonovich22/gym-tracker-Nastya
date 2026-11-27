@@ -6,6 +6,7 @@ const DEFAULT_STATE = {
   activeSessionId: null,
   bodyWeights: [],
   settings: { unit: "kg" },
+  lastBackupAt: null,
 };
 let state = load();
 
@@ -873,6 +874,7 @@ function finishWorkout() {
     toast("Тренировка сохранена");
   }
   location.hash = "home";
+  setTimeout(offerBackup, 600);
 }
 
 function detectNewPRs(session) {
@@ -1273,7 +1275,8 @@ function renderProgram(app) {
       </div>
     `).join("")}
     <h3>Данные</h3>
-    <button class="btn sm" onclick="exportData()">Экспорт JSON</button>
+    <div class="small muted" style="margin-bottom:8px">${esc(lastBackupLabel())}</div>
+    <button class="btn sm" onclick="exportData().then(ok => ok && route())">Экспорт JSON</button>
     <button class="btn sm" onclick="importData()" style="margin-left:8px">Импорт</button>
     <button class="btn sm danger" onclick="resetAll()" style="margin-left:8px">Сбросить</button>
   `;
@@ -1283,16 +1286,77 @@ function jumpToDay(i) {
   state.nextDayIndex = i;
   save(); toast("Установлено"); route();
 }
-function exportData() {
-  const blob = new Blob([JSON.stringify(state, null, 2)], {type:"application/json"});
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `gymtracker-backup-${new Date().toISOString().slice(0,10)}.json`;
-  a.click();
+// ====== BACKUP ======
+// History lives only in this phone's browser storage, so a copy in Files/iCloud
+// is the one way to get it back if iOS ever clears it.
+function backupFile() {
+  const name = `gymtracker-backup-${new Date().toISOString().slice(0,10)}.json`;
+  return new File([JSON.stringify(state, null, 2)], name, { type: "application/json" });
 }
+function markBackedUp() {
+  state.lastBackupAt = new Date().toISOString();
+  save();
+}
+// Returns true once the copy was handed off, false if she closed the share sheet.
+// navigator.share must be called synchronously from the tap, so nothing is awaited before it.
+async function exportData() {
+  const file = backupFile();
+  // Home-screen apps on iOS can't reliably download a blob; the share sheet's
+  // "Сохранить в Файлы" can.
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: "GymTracker — резервная копия" });
+      markBackedUp();
+      return true;
+    } catch (e) {
+      if (e && e.name === "AbortError") return false;
+      // Any other share failure: fall back to a plain download below.
+    }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file);
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  markBackedUp();
+  return true;
+}
+function offerBackup() {
+  const bg = $("#modalBg");
+  bg.innerHTML = `
+    <div class="modal">
+      <div class="handle"></div>
+      <h2>Сохранить копию?</h2>
+      <div class="small muted" style="margin-top:8px">История хранится только на этом телефоне. Сохрани копию в «Файлы» или iCloud Drive — если данные пропадут, их можно вернуть через «Импорт».</div>
+      <div class="stack" style="margin-top:16px">
+        <button class="btn primary block" onclick="backupFromModal()">Сохранить копию</button>
+        <button class="btn ghost block" onclick="closeModal()">Не сейчас</button>
+      </div>
+    </div>
+  `;
+  bg.classList.add("open");
+}
+async function backupFromModal() {
+  if (await exportData()) {
+    closeModal();
+    toast("Копия сохранена");
+  }
+}
+function lastBackupLabel() {
+  return state.lastBackupAt ? `Последняя копия: ${fmtDateTime(state.lastBackupAt)}` : "Копий ещё не было";
+}
+// Ask the browser to keep this site's data even when the phone runs low on space.
+async function requestPersistentStorage() {
+  try {
+    if (navigator.storage?.persist && !(await navigator.storage.persisted())) {
+      await navigator.storage.persist();
+    }
+  } catch {}
+}
+
 function importData() {
   const input = document.createElement("input");
-  input.type = "file"; input.accept = "application/json";
+  input.type = "file"; input.accept = "application/json,.json";
   input.onchange = () => {
     const f = input.files[0]; if (!f) return;
     const r = new FileReader();
@@ -1359,7 +1423,7 @@ Object.assign(window, {
   maybeAutoLog, addDropsetSet, addDrop, updateDrop, removeDrop, updateCardio,
   updateNotes, openReplaceModal, filterReplace, doReplace,
   openBodyWeightModal, saveBW, deleteBW, closeModal,
-  deleteSession, jumpToDay, exportData, importData, resetAll,
+  deleteSession, jumpToDay, exportData, importData, resetAll, backupFromModal,
 });
 
 // Hydrate nav icons
@@ -1375,6 +1439,7 @@ route();
 setTimeout(showWelcome, 220);
 // If there's an active session, keep screen awake
 if (state.activeSessionId) requestWakeLock();
+requestPersistentStorage();
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
