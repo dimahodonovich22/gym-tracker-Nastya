@@ -848,11 +848,13 @@ function doReplace(exIdx, newName) {
 }
 
 // ====== FINISH ======
+function hasLoggedWork(s) {
+  return s.exercises.some(e => (e.sets||[]).some(x => x.done) || (e.cardio && e.cardio.duration));
+}
 function finishWorkout() {
   const s = currentSession();
   if (!s) return;
-  const anyLogged = s.exercises.some(e => (e.sets||[]).some(x => x.done) || (e.cardio && e.cardio.duration));
-  if (!anyLogged && !confirm("Нет залогированных подходов. Всё равно завершить?")) return;
+  if (!hasLoggedWork(s) && !confirm("Нет залогированных подходов. Всё равно завершить?")) return;
 
   // Detect new PRs BEFORE marking completed (comparing against history excluding this session)
   const newPRs = detectNewPRs(s);
@@ -1257,7 +1259,7 @@ function renderProgram(app) {
       <h1>Программа</h1>
       <div></div>
     </header>
-    <div class="small muted" style="margin-bottom:16px">14 тренировок по кругу. Следующая: <b>День ${state.nextDayIndex + 1}</b></div>
+    <div class="small muted" style="margin-bottom:16px">${PROGRAM.length} тренировок по кругу. Следующая: <b>${esc(PROGRAM[state.nextDayIndex].name)}</b></div>
     ${PROGRAM.map((d, i) => `
       <div class="card" style="${i === state.nextDayIndex ? 'border-color:var(--accent)' : ''}">
         <div class="row between">
@@ -1281,8 +1283,22 @@ function renderProgram(app) {
     <button class="btn sm danger" onclick="resetAll()" style="margin-left:8px">Сбросить</button>
   `;
 }
+// The home screen shows an unfinished workout instead of the next day, and finishing
+// it would move "next" past it — so picking a day has to drop that workout first.
 function jumpToDay(i) {
-  if (!confirm(`Установить "День ${i+1}" как следующую?`)) return;
+  const day = PROGRAM[i];
+  const active = state.sessions.find(s => s.id === state.activeSessionId && !s.completed);
+  if (active && active.dayIndex === i) { toast("Эта тренировка уже начата"); return; }
+  if (active && hasLoggedWork(active)) {
+    if (!confirm(`Сейчас начата «${active.dayName}», в ней уже есть подходы. Отменить её и сделать следующей «${day.name}»?`)) return;
+  } else if (!confirm(`Сделать следующей «${day.name}»?`)) return;
+  if (active) {
+    state.sessions = state.sessions.filter(s => s.id !== active.id);
+    state.activeSessionId = null;
+    releaseWakeLock();
+    stopRest();
+    stopSilentLoop();
+  }
   state.nextDayIndex = i;
   save(); toast("Установлено"); route();
 }
